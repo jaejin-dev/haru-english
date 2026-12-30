@@ -80,8 +80,8 @@ const B=[[['take a break','잠깐 쉬다',"Let's take a break."],['good job','�
 const starter=level=>B.slice(Math.max(0,level-1),level+2).flat().map(([en,ko,ex])=>({en,ko,ex,exKo:''}));
 
 // ---- 앱 화면에 끼워 넣는 부분 ----
-window.HARU={starter,
-  chatNote:(h,openSet)=>conf.key?null:h('div',{class:'sheet'},h('h3',{},'API 키 없이 대화하려면'),h('p',{},'claude.ai에 만들어 둔 페이지에서 Claude 계정으로 대화할 수 있습니다. 앱 안에서 대화하려면 API 키가 필요합니다.'),
+window.HARU={starter,hasKey:()=>!!conf.key,
+  chatNote:(h,openSet)=>conf.key?null:h('div',{class:'sheet'},h('h3',{},'API 키 없이 통화·대화하려면'),h('p',{},'claude.ai에 만들어 둔 페이지에서 Claude 계정으로 대화할 수 있습니다. 앱 안에서 대화하려면 API 키가 필요합니다.'),
     h('div',{class:'row',style:'margin-top:10px'},h('button',{class:'main',onclick:()=>window.open(CHAT,'_blank','noopener')},'claude.ai에서 대화'),h('button',{class:'plain',onclick:openSet},'API 키 넣기'))),
   settings:(h,redraw)=>{
     const inp=h('input',{id:'api-key',type:'password',autocomplete:'off',autocapitalize:'off',placeholder:conf.key?'저장되어 있음':'sk-ant-...',class:'keybox'});

@@ -82,6 +82,11 @@ textarea{resize:none;height:48px;max-height:130px;flex:1}
 .words li{display:flex;gap:10px;justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0}
 .words li>:last-child{text-align:end}
 .old{color:var(--mute);text-decoration:line-through}
+.calling header,.calling nav{display:none}.call{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding-top:20px}.call p{margin:0}
+.ring{width:170px;height:170px;margin:22px 0;border-radius:50%;flex:none;font-size:26px;background:var(--deep);box-shadow:0 0 0 10px #ffffff1c}.ring.talk{background:#fff;color:#1935ab;box-shadow:0 0 0 14px #ffffff40}.ring.listen{background:var(--hi);color:var(--hiink);box-shadow:0 0 0 10px #ffe14a40}.ring.listen.hot{box-shadow:0 0 0 24px #ffe14a55}
+@media(prefers-reduced-motion:no-preference){.ring{transition:box-shadow .25s}.ring.talk,.ring.dial,.ring.think{animation:beat 1.6s ease-in-out infinite}@keyframes beat{50%{transform:scale(1.05)}}}
+.state{font-size:24px;font-weight:700;margin-top:14px!important}.cap{flex:1;width:100%;display:flex;flex-direction:column;justify-content:center;gap:8px;min-height:120px}.cap .en{font-size:22px;line-height:1.35}.mine{color:var(--hi);font-size:20px}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%}.trio button{min-height:56px;padding:6px}.trio [aria-pressed=true]{background:var(--hi);color:var(--hiink)}.hang{background:#d3261b;color:#fff;width:100%;min-height:76px;font-size:22px;flex:none}
 .huge{width:100%;min-height:76px;font-size:22px}.player{display:flex;flex-direction:column;gap:12px}.player p{margin:0}.now{flex:1;display:flex;flex-direction:column;justify-content:center;text-align:center;gap:14px;min-height:200px}.big{font-size:clamp(34px,11vw,52px);line-height:1.15;font-weight:700}.bigko{font-size:24px;color:var(--soft)}.player .huge{min-height:120px;font-size:28px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pair button{min-height:84px;font-size:22px}
 details{border-top:1px solid var(--line)}summary{cursor:pointer;min-height:44px;padding:10px 0;font-weight:700}
 .log{white-space:pre-wrap;font-size:15px}

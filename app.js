@@ -160,26 +160,35 @@ OUTPUT, always exactly: the reply, then a new line with @@FEEDBACK@@, then one J
 For the opening message use status "good", better "" and notes [].`;
 function parse(t){
   const i=t.indexOf('@@');const reply=(i<0?t:t.slice(0,i)).trim();let f=null;
-  if(i>=0){const a=t.indexOf('{',i),b=t.lastIndexOf('}');if(a>0&&b>a)try{const j=JSON.parse(t.slice(a,b+1));f={status:j.status==='fix'?'fix':'good',better:str(j.better),notes:arr(j.notes).map(str).filter(Boolean).slice(0,3),ko:str(j.ko),hints:arr(j.hints).map(str).filter(Boolean).slice(0,2)}}catch{}}
+  if(i>=0){const a=t.indexOf('{',i),b=t.lastIndexOf('}');if(a>0&&b>a)try{const j=JSON.parse(t.slice(a,b+1));f={heard:str(j.heard),status:j.status==='fix'?'fix':'good',better:str(j.better),notes:arr(j.notes).map(str).filter(Boolean).slice(0,3),ko:str(j.ko),hints:arr(j.hints).map(str).filter(Boolean).slice(0,2)}}catch{}}
   return{reply,f};
+}
+// Claude에게 다음 말을 받아 저장한다 (글자 대화와 통화가 함께 쓴다)
+async function converse({open,call:me,onText,signal}){
+  const c=chat(),s=await ai();
+  if(me)signal=(me.ctl=new AbortController()).signal;
+  const start=c.msgs.map(m=>!!m.open).lastIndexOf(true),t=open?topic:c.msgs[start]?.topic||topic;
+  let ctx=open?[]:c.msgs.slice(start);
+  if(ctx.length>40){ctx=ctx.slice(-40);while(ctx.length&&ctx[0].role!=='assistant')ctx.shift()}
+  const lu=c.msgs[c.msgs.length-1];
+  const turns=[{role:'user',content:rules(t)+(me?CALLRULE:'')+'\n\nStart the conversation now with a friendly opening.'+(me?' You are answering the phone.':'')},...ctx.map(m=>({role:m.role,content:m.text}))];
+  if(!open)turns[turns.length-1].content+=(lu.alts?.length?`\n\n[Speech recognition alternatives: ${lu.alts.map(a=>JSON.stringify(a)).join(', ')}]`:'')+(lu.korean?'\n\n[The learner chose to say this in Korean. Teach the English through "better" and continue in English.]':'')+'\n\n[Keep the output format: reply, @@FEEDBACK@@, JSON about the message above.]';
+  const{text}=await s(turns,{cache:false,signal,effort:'low',onText});
+  const{reply,f}=parse(text);if(!reply)throw{code:'empty'};
+  const m={role:'assistant',text:reply,level:S.level};if(me)m.call=true;
+  if(open){m.open=true;m.topic=t}
+  if(f){m.ko=f.ko;m.hints=f.hints;if(!open&&lu?.role==='user'){if(me&&f.heard&&!lu.korean)lu.text=f.heard;if(f.better||f.notes.length)lu.fb={status:f.status,better:f.better,notes:f.notes}}}
+  if(lu)delete lu.alts;
+  if(me&&!on(me))throw{code:'cancelled'};
+  c.msgs.push(m);if(c.msgs.length>300&&!me)c.msgs.splice(0,c.msgs.length-300);
+  saveC();return m;
 }
 async function turn(open){
   if(busy)return;
-  hush();const c=chat();busy={text:'',err:''};ctl=new AbortController();const my=busy;draw();
+  hush();busy={text:'',err:''};ctl=new AbortController();const my=busy;draw();
   try{
-    const s=await ai();
-    let start=c.msgs.map(m=>!!m.open).lastIndexOf(true),t=open?topic:c.msgs[start]?.topic||topic;
-    let ctx=open?[]:c.msgs.slice(start);
-    if(ctx.length>40){ctx=ctx.slice(-40);while(ctx.length&&ctx[0].role!=='assistant')ctx.shift()}
-    const turns=[{role:'user',content:rules(t)+'\n\nStart the conversation now with a friendly opening.'},...ctx.map(m=>({role:m.role,content:m.text}))];
-    if(!open)turns[turns.length-1].content+='\n\n[Keep the output format: reply, @@FEEDBACK@@, JSON about the message above.]';
-    const{text}=await s(turns,{cache:false,signal:ctl.signal,onText:({text})=>{my.text=parse(text).reply.replace(/@$/,'');const e=$('#live');if(e){e.textContent=my.text||'…';bottom()}}});
-    const{reply,f}=parse(text);if(!reply)throw{code:'empty'};
-    const m={role:'assistant',text:reply,level:S.level};
-    if(open){m.open=true;m.topic=t}
-    if(f){m.ko=f.ko;m.hints=f.hints;const u=c.msgs[c.msgs.length-1];if(!open&&u?.role==='user'&&(f.better||f.notes.length))u.fb={status:f.status,better:f.better,notes:f.notes}}
-    c.msgs.push(m);if(c.msgs.length>300)c.msgs.splice(0,c.msgs.length-300);
-    busy=null;saveC();draw();bottom();if(S.speak)say(reply);
+    const m=await converse({open,signal:ctl.signal,onText:({text})=>{my.text=parse(text).reply.replace(/@$/,'');const e=$('#live');if(e){e.textContent=my.text||'…';bottom()}}});
+    busy=null;draw();bottom();if(S.speak)say(m.text);
   }catch(e){busy=null;chatErr=e?.code==='cancelled'?'':why(e);draw();bottom()}
 }
 let chatErr='';
@@ -197,26 +206,33 @@ function bubble(m,i,last){
 }
 function keep(){const y=$('#talk').scrollTop;draw();$('#talk').scrollTop=y}
 function chatView(){
+  if(call)return callView();if(lastCall)return callResult();
   const c=chat(),n=c.msgs.length;
-  if((!n||pick)&&!busy)return h('div',{class:'roll'},h('h2',{},'Claude와 영어로 대화하기'),h('p',{class:'lead'},'단계와 주제를 고르면 Claude가 먼저 말을 겁니다. 단계는 대화 중에도 바꿀 수 있습니다.'),
+  if((!n||pick)&&!busy)return h('div',{class:'roll'},h('h2',{},'Claude와 영어로 대화하기'),h('p',{class:'lead'},'전화를 걸면 Claude가 먼저 말합니다. 버튼을 누르지 않고 말로만 주고받고, 고칠 점은 끊은 뒤에 보여 줍니다.'),
     h('div',{class:'sheet'},h('h3',{},'대화 단계'),levels(),h('h3',{},'주제'),h('div',{class:'topics'},TOPICS.map(t=>h('button',{'aria-pressed':String(topic===t),onclick:()=>{topic=t;draw()}},t))),
-      h('div',{class:'row',style:'margin-top:16px'},h('button',{class:'main',onclick:()=>{pick=false;chatErr='';turn(true)}},'대화 시작'),n>0&&h('button',{class:'plain',onclick:()=>{pick=false;draw();bottom()}},'하던 대화로')),chatErr&&h('p',{class:'no',role:'alert'},chatErr)),PWA?.chatNote?.(h,openSet));
+      h('button',{class:'main huge',style:'margin-top:16px',onclick:()=>{pick=false;startCall()}},'전화 걸기'),h('div',{class:'row',style:'margin-top:10px'},h('button',{class:'plain',onclick:()=>{pick=false;chatErr='';turn(true)}},'글자로 대화'),n>0&&h('button',{class:'plain',onclick:()=>{pick=false;draw();bottom()}},'하던 대화로')),chatErr&&h('p',{class:'no',role:'alert'},chatErr)),PWA?.chatNote?.(h,openSet));
   const uw=usedWords(),wait=!busy&&c.msgs[n-1]?.role==='user';
   const ta=h('textarea',{id:'draft',rows:1,placeholder:'영어로 쓰기','aria-label':'내 말',value:draft,oninput:e=>{draft=e.target.value;grow(e.target)},onkeydown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(hover:hover)').matches){e.preventDefault();send(ta.value)}}});
-  return[h('div',{class:'bar'},h('button',{onclick:openSet},`${S.level+1}단계 ${LEVELS[S.level].n}`),h('button',{disabled:!!busy,onclick:()=>{pick=true;draw()}},'새 주제'),canSay()&&h('button',{'aria-pressed':String(S.speak),class:S.speak?'done':'',onclick:()=>{S.speak=!S.speak;if(!S.speak)hush();saveS();keep()}},S.speak?'자동 읽기 켜짐':'자동 읽기 꺼짐')),
+  return[h('div',{class:'bar'},h('button',{class:'main',disabled:!!busy,onclick:startCall},'전화'),h('button',{onclick:openSet},`${S.level+1}단계`),h('button',{disabled:!!busy,onclick:()=>{pick=true;draw()}},'새 주제'),canSay()&&h('button',{'aria-pressed':String(S.speak),class:S.speak?'done':'',onclick:()=>{S.speak=!S.speak;if(!S.speak)hush();saveS();keep()}},S.speak?'읽기 켜짐':'읽기 꺼짐')),
     h('div',{class:'roll',id:'talk'},uw.length>0&&h('p',{class:'lead',style:'font-size:15px'},'오늘 단어를 써 보세요: ',uw.flatMap((w,i)=>[i?', ':'',w.on?h('mark',{},w.en):h('span',{class:'en'},w.en)])),
       c.msgs.map((m,i)=>bubble(m,i,i===n-1&&!busy)),busy&&h('div',{class:'msg'},h('div',{class:'say',id:'live'},busy.text||'생각하는 중…')),
       wait&&h('div',{class:'row'},h('span',{role:'alert'},chatErr||'답변을 받지 못했습니다.'),h('button',{class:'main',onclick:()=>{chatErr='';turn(false)}},'다시 받기')),
       !wait&&chatErr&&h('p',{role:'alert'},chatErr)),
     h('form',{class:'composer',onsubmit:e=>{e.preventDefault();if(busy)ctl.abort();else{if(mic.on)micStop();send(ta.value)}}},
-      dict&&!busy&&h('button',{type:'button',id:'mic',class:mic.on?'live':'',onclick:micToggle},mic.on?'그만':'말하기'),ta,h('button',{class:'main'},busy?'멈춤':'보내기'))];
+      (SR||dict)&&!busy&&h('button',{type:'button',id:'mic',class:mic.on?'live':'',onclick:micToggle},mic.on?'그만':'말하기'),ta,h('button',{class:'main'},busy?'멈춤':'보내기'))];
 }
 const grow=e=>{e.style.height='48px';e.style.height=Math.min(130,e.scrollHeight+3)+'px'};
 const mic={on:false,base:''};
-function micStop(){mic.on=false;dict.stop().catch(()=>{})}
+function micStop(){mic.on=false;if(mic.ear)mic.ear.submit();else dict?.stop().catch(()=>{})}
 function micToggle(){
   if(mic.on){micStop();return}
   hush();mic.base=draft?draft.trim()+' ':'';
+  if(SR&&!mic.no){
+    const put=t=>{draft=mic.base+t;const e=$('#draft');if(e){e.value=draft;grow(e)}};
+    mic.on=true;chatErr='';mic.ear=listen({onLive:put});keep();
+    mic.ear.promise.then(r=>{if(r?.text)put(r.text)},e=>{if(e.code==='mic_no'&&dict)mic.no=true;chatErr=why(e)}).then(()=>{mic.on=false;mic.ear=null;if(tab==='chat'&&$('#talk'))keep()});
+    return;
+  }
   dict.start().catch(e=>{mic.on=false;if(e?.code==='not_granted')dict=null;chatErr=dict?'':'마이크를 쓸 수 없습니다. 키보드의 마이크로 말하거나 직접 써 주세요.';keep()});
 }
 function wireMic(d){
@@ -225,6 +241,139 @@ function wireMic(d){
   d.onPartial(({text})=>{if(mic.on)put(mic.base+text)});
   d.onFinal(({text})=>{if(!mic.on&&!$('#draft'))return;mic.base+=text.trim()+' ';put(mic.base)});
   d.onState(({state})=>{mic.on=state==='listening';const b=$('#mic');if(b){b.textContent=mic.on?'그만':'말하기';b.className=mic.on?'live':''}});
+}
+
+// ---------- 목소리 듣기 ----------
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition,ANDROID=/Android/i.test(navigator.userAgent);
+const PAUSE=[['짧게',900,0],['보통',1700,1500],['길게',3000,3500]];
+const pauseSet=()=>S.pause??(S.level<2?2:1);
+// 말이 끝날 때까지 듣고 {text, alts}를 준다. 안드로이드는 잠깐 쉬면 인식이 저절로 끝나므로 다시 켜서 이어 듣는다
+function listen({lang='en-US',onLive=()=>{},onSound=()=>{}}={}){
+  let rec=null,done=false,timer=null,guard=null,cur='',curAlts=[],finish,failed;
+  const segs=[],alts=[],[,quiet,extra]=PAUSE[pauseSet()];
+  const promise=new Promise((ok,no)=>{finish=ok;failed=no});
+  const all=()=>[...segs,cur].filter(Boolean).join(' ').trim();
+  const end=v=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(guard);try{rec?.abort()}catch{}finish(v)};
+  const take=()=>{if(cur){segs.push(cur);curAlts.forEach(a=>{if(a&&a!==cur&&!alts.includes(a))alts.push(a)})}cur='';curAlts=[]};
+  const submit=()=>{take();end({text:segs.join(' ').trim(),alts:alts.slice(0,6)})};
+  function start(){
+    const r=rec=new SR();r.lang=lang;r.interimResults=true;r.continuous=!ANDROID;r.maxAlternatives=5;
+    r.onspeechstart=()=>{if(done||rec!==r)return;clearTimeout(timer);onSound()};
+    r.onresult=e=>{
+      if(done||rec!==r)return;clearTimeout(timer);
+      const rs=[...e.results];
+      cur=rs.map(x=>x[0].transcript.trim()).filter(Boolean).join(' ');
+      curAlts=[];for(const x of rs)if(x.isFinal)for(let k=1;k<x.length;k++)curAlts.push(x[k].transcript.trim());
+      onLive(all());
+      if(!ANDROID)timer=setTimeout(submit,quiet);
+    };
+    r.onerror=e=>{if(done||rec!==r)return;if(/not-allowed|service-not/.test(e.error)){done=true;clearTimeout(timer);clearTimeout(guard);failed({code:'mic_no'})}else if(e.error==='audio-capture'){done=true;failed({code:'mic_none'})}else if(e.error==='network'){done=true;failed({code:'mic_net'})}};
+    r.onend=()=>{
+      if(done||rec!==r)return;
+      const heard=!!cur;take();clearTimeout(timer);
+      if(!segs.length)return end({text:'',alts:[]});
+      if(!heard||!ANDROID||!extra)return submit();
+      timer=setTimeout(submit,extra);setTimeout(()=>{if(!done)try{start()}catch{submit()}},60);
+    };
+    clearTimeout(guard);guard=setTimeout(()=>{try{r.stop()}catch{}},45000);
+    r.start();
+  }
+  try{start()}catch{failed({code:'mic_none'})}
+  return{promise,submit,cancel:()=>end(null)};
+}
+Object.assign(COPY,{mic_no:'마이크가 허용되지 않았습니다. 주소창 왼쪽 아이콘에서 마이크를 허용한 뒤 다시 걸어 주세요.',mic_none:'마이크를 쓸 수 없습니다. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.',mic_net:'음성 인식 서버에 연결하지 못했습니다. 인터넷을 확인해 주세요.',mic_app:'이 화면에서는 음성 인식이 되지 않습니다. 휴대폰의 Chrome에서 이 주소를 열어 주세요.'});
+
+// ---------- 전화 통화 ----------
+let call=null,lastCall=null;
+const clock=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const CALLRULE=`
+THIS IS A LIVE PHONE CALL. Your reply is spoken aloud, so write only words that sound natural on the phone: contractions, short reactions ("Oh really?", "I see."), no lists, symbols, emoji or stage directions. Keep it shorter than in writing.
+The learner's words come from automatic speech recognition of a Korean accent and are often misheard (r/l, f/p, v/b, th/s, dropped endings, similar-sounding words). Use the alternatives and the conversation to work out what they most likely said, and answer that. Put that sentence in "heard", keeping their real grammar mistakes. Never treat a likely mishearing as the learner's mistake. If you truly cannot tell, ask naturally, like "Sorry, did you say ...?".
+Add "heard" to the JSON as its first key.`;
+// 허용 창은 누른 직후에만 뜨므로 통화 버튼에서 바로 마이크를 한 번 켜 본다
+const prime=()=>new Promise((ok,no)=>{
+  let r;try{r=new SR();r.lang='en-US';r.onstart=()=>{ok();setTimeout(()=>{try{r.abort()}catch{}},50)};r.onerror=e=>/not-allowed|service-not/.test(e.error)?no({code:'mic_no'}):e.error==='audio-capture'?no({code:'mic_none'}):ok();r.onend=()=>ok();r.start()}catch{no({code:'mic_none'})}
+});
+async function startCall(){
+  if(call||busy)return;chatErr='';
+  if(!SR){chatErr=COPY.mic_app;draw();return}
+  if(PWA&&!PWA.hasKey()){chatErr=COPY.no_key;draw();return}
+  hush();const me=call={state:'dial',at:Date.now(),from:0,live:'',heard:false,quiet:0,lang:'en-US',ear:null,cut:null,wake:null,err:'',help:false,muteTts:false};
+  me.day=day;me.from=chat().msgs.length;me.tick=setInterval(()=>{const e=$('#c-time');if(e)e.textContent=clock(Date.now()-me.at)},1000);
+  draw();const ok=prime();awake();
+  try{await ok}catch(e){endCall();chatErr=why(e);draw();return}
+  runCall(me);
+}
+const on=me=>call===me;
+const setState=(me,s)=>{if(!on(me))return;me.state=s;draw()};
+async function hold(me,msg){if(!on(me))return;me.err=msg;setState(me,'hold');await new Promise(r=>me.wake=r);me.err='';me.quiet=0}
+async function speakOut(me,text){
+  if(!on(me))return;setState(me,'talk');me.skip=false;
+  if(tts&&!me.muteTts){
+    try{await tts.speak(text.slice(0,1900),{language:'en',rate:S.rate});return}
+    catch(e){if(!on(me)||me.skip||e?.code==='stopped')return;me.muteTts=true;if(e?.code==='not_granted'){me.silent=true}}
+  }
+  if(!me.silent&&window.speechSynthesis)await device(me,{text,lang:'en'});
+  else await wait(Math.min(9000,1500+text.length*55));
+}
+function cutIn(me){me.skip=true;me.cut?.();tts?.stop?.().catch(()=>{})}
+async function runCall(me){
+  let open=true;
+  while(on(me)){
+    const c=chat(),last=c.msgs[c.msgs.length-1];
+    if(open||last?.role==='user'){
+      setState(me,open?'dial':'think');
+      try{const m=await converse({open,call:me});open=false;await speakOut(me,m.text);await wait(250)}
+      catch(e){if(!on(me))return;await hold(me,why(e))}
+      continue;
+    }
+    if(document.hidden){await hold(me,'화면이 꺼지거나 다른 앱으로 넘어가서 통화를 잠시 멈췄습니다.');continue}
+    me.live='';me.heard=false;setState(me,'listen');
+    let r;const lang=me.lang;
+    me.ear=listen({lang,onLive:t=>{me.live=t;me.heard=true;const e=$('#c-live');if(e)e.textContent=t;ring()},onSound:()=>{me.heard=true;ring()}});
+    try{r=await me.ear.promise}catch(e){if(!on(me))return;me.ear=null;await hold(me,why(e));continue}
+    me.ear=null;if(!on(me))return;
+    if(!r)continue; // 언어를 바꿨다
+    me.lang='en-US';
+    if(!r.text){
+      if(document.hidden)continue;
+      me.quiet++;
+      if(me.quiet===2)await speakOut(me,S.level<2?"Are you there? It's okay. Take your time.":"Hello? Are you still there? Take your time.");
+      else if(me.quiet>=5)await hold(me,'목소리가 들리지 않습니다. 휴대폰을 가까이 대고 다시 시작해 주세요.');
+      continue;
+    }
+    me.quiet=0;const m={role:'user',text:r.text.slice(0,2000),call:true};if(r.alts.length)m.alts=r.alts;if(lang==='ko-KR')m.korean=true;
+    c.msgs.push(m);saveC();
+  }
+}
+const ring=()=>{const e=$('#c-state');if(e&&call)e.textContent=stateText(call);$('#c-ring')?.classList.toggle('hot',!!call?.heard)};
+function endCall(){
+  const me=call;if(!me)return;call=null;clearInterval(me.tick);me.ear?.cancel();cutIn(me);me.ctl?.abort();me.wake?.();lock?.release().catch(()=>{});
+  const c=C[me.day],ms=c?c.msgs.slice(me.from):[];
+  lastCall=ms.some(m=>m.role==='user')?{ms:Date.now()-me.at,msgs:ms}:null;
+  draw();
+}
+const stateText=me=>({dial:'연결 중입니다',talk:'Claude가 말하는 중',think:'생각하는 중',hold:'잠시 멈춤',listen:me.lang==='ko-KR'?'한국어로 말하세요':me.heard?'듣고 있습니다':'말씀하세요'})[me.state];
+function callView(){
+  const me=call,ms=chat().msgs.slice(me.from),bot=[...ms].reverse().find(m=>m.role==='assistant'),cap=S.cap??true;
+  const talk=me.state==='talk',ear=me.state==='listen';
+  return h('div',{class:'roll call'},h('p',{class:'lead'},`${S.level+1}단계 ${LEVELS[S.level].n}, `,h('span',{id:'c-time'},clock(Date.now()-me.at))),
+    h('button',{id:'c-ring',class:'ring '+me.state+(ear&&me.heard?' hot':''),'aria-label':talk?'끼어들어 말하기':ear?'말 끝내기':'통화 상태',onclick:()=>{if(talk)cutIn(me);else if(ear)me.ear?.submit();else if(me.state==='hold'){const w=me.wake;me.wake=null;w?.()}}},h('b',{},'Claude')),
+    h('p',{class:'state',id:'c-state',role:'status'},stateText(me)),
+    h('p',{class:'lead'},me.err||(talk?'동그라미를 누르면 끼어들 수 있습니다':ear?'다 말하면 잠시 뒤 저절로 답합니다. 바로 보내려면 동그라미를 누르세요':me.state==='hold'?'':' ')),
+    me.state==='hold'&&h('button',{class:'main huge',onclick:()=>{const w=me.wake;me.wake=null;w?.()}},'이어서 통화'),
+    h('div',{class:'cap'},cap&&bot&&h('p',{class:'en'},bot.text),cap&&bot?.ko&&(S.level<2||me.help)&&h('p',{class:'tr'},bot.ko),
+      me.help&&bot?.hints?.length>0&&h('p',{class:'tr'},'이렇게 답해 보세요: ',bot.hints.join('  /  ')),
+      ear&&h('p',{id:'c-live',class:'mine'},me.live)),
+    h('div',{class:'trio'},h('button',{onclick:()=>{S.cap=!cap;saveS();draw()}},cap?'자막 끄기':'자막 켜기'),h('button',{'aria-pressed':String(me.help),onclick:()=>{me.help=!me.help;draw()}},me.help?'도움 끄기':'답변 도움'),
+      h('button',{'aria-pressed':String(me.lang==='ko-KR'),onclick:()=>{me.lang=me.lang==='ko-KR'?'en-US':'ko-KR';if(ear)me.ear?.cancel();draw()}},me.lang==='ko-KR'?'영어로':'한국어로')),
+    h('button',{id:'c-end',class:'hang',onclick:endCall},'전화 끊기'));
+}
+function callResult(){
+  const mine=lastCall.msgs.filter(m=>m.role==='user'),fix=mine.filter(m=>m.fb?.status==='fix');
+  return h('div',{class:'roll'},h('h2',{},`${clock(lastCall.ms)} 통화했습니다`),h('p',{class:'lead'},`${mine.length}번 말했고, 고칠 문장은 ${fix.length}개입니다.`),
+    h('div',{class:'row',style:'margin-bottom:14px'},h('button',{class:'main',onclick:()=>{lastCall=null;tab='log';draw();summarize()}},'요점정리 만들기'),h('button',{onclick:()=>{lastCall=null;startCall()}},'다시 전화하기'),h('button',{onclick:()=>{lastCall=null;pick=false;draw();bottom()}},'전체 대화 보기')),
+    fix.length>0?fix.map(m=>h('div',{class:'sheet'},h('p',{class:'old'},m.text),h('p',{class:'en no',style:'font-size:18px'},m.fb.better),m.fb.notes?.map(n=>h('p',{},n)),canSay()&&h('button',{class:'quiet',onclick:()=>say(m.fb.better)},'듣기'))):h('div',{class:'sheet'},h('p',{},'고칠 문장이 없습니다. 잘 말했어요.')));
 }
 
 // ---------- 운전 듣기 ----------
@@ -303,7 +452,7 @@ async function drive(me){
 const mixUp=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
 function move(me,n){me.i+=n;if(me.i>=me.list.length){me.i=0;me.round++;if(S.drv.mix)mixUp(me.list)}if(me.i<0)me.i=me.list.length-1}
 function cutNow(me){me.seq++;const c=me.cut;c?.();if(me.engine==='claude')tts?.stop().catch(()=>{});me.wake?.();me.wake=null}
-async function awake(){try{lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>{lock=null;drawDrive()});if(!drv)lock.release();drawDrive()}catch{lock=null}}
+async function awake(){try{lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>{lock=null;drawDrive()});if(!drv&&!call)lock.release();drawDrive()}catch{lock=null}}
 function startDrive(){
   const list=[...SRC[S.drv.src][1]()];if(!list.length)return;
   hush();drvErr='';if(S.drv.mix||S.drv.src==='all')mixUp(list);
@@ -393,6 +542,7 @@ function openSet(){
   const d=$('#dlg');
   const fill=()=>d.replaceChildren(h('h2',{style:'margin-top:0'},'설정'),h('h3',{},'대화 단계'),h('div',{class:'levels'},LEVELS.map((l,i)=>h('button',{type:'button','aria-pressed':String(S.level===i),onclick:()=>{S.level=i;saveS();fill();draw()}},h('b',{},`${i+1}단계 ${l.n}`),h('span',{},l.d)))),
     h('p',{class:'mute'},'대화는 다음 답변부터, 단어는 다음에 받을 때부터 바뀐 단계로 나옵니다.'),
+    h('label',{for:'pause',class:'mute'},'통화할 때 내 말이 끝나길 기다리는 시간'),h('select',{id:'pause',onchange:e=>{S.pause=+e.target.value;saveS()}},PAUSE.map(([t],i)=>h('option',{value:i,selected:pauseSet()===i},t))),
     h('label',{for:'rate',class:'mute'},'읽는 속도'),h('select',{id:'rate',onchange:e=>{S.rate=+e.target.value;saveS()}},[[.75,'천천히'],[.9,'조금 천천히'],[1,'보통'],[1.2,'빠르게']].map(([v,t])=>h('option',{value:v,selected:S.rate===v},t))),
     h('label',{class:'sw'},h('input',{type:'checkbox',id:'auto',checked:S.speak,onchange:e=>{S.speak=e.target.checked;saveS();draw()}}),'Claude의 말을 자동으로 읽어 주기'),
     PWA?.settings?.(h,()=>{fill();draw()}),transfer(),
@@ -410,12 +560,14 @@ function draw(){
   document.querySelectorAll('nav button').forEach(b=>b.dataset.tab===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
   const n=ready?streak():0;$('#streak').textContent=n?`${n}일째 이어가는 중`:'';
   if(old&&$('#deck')){$('#deck').style.scrollBehavior='auto';$('#deck').scrollLeft=old;$('#deck').style.scrollBehavior=''}
+  document.body.classList.toggle('calling',!!call);
   if($('#talk')){if(ty!=null)$('#talk').scrollTop=ty;else bottom()}
-  if(focus==='draft'||/^[do]-/.test(focus))document.getElementById(focus)?.focus();if($('#draft'))grow($('#draft'));
+  if(focus==='draft'||/^[doc]-/.test(focus))document.getElementById(focus)?.focus();if($('#draft'))grow($('#draft'));
 }
-document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{if(mic.on)micStop();if(b.dataset.tab!=='drive')stopDrive();tab=b.dataset.tab;genErr='';draw();if(tab==='chat')bottom()}));
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{if(mic.on)micStop();lastCall=null;if(b.dataset.tab!=='drive')stopDrive();tab=b.dataset.tab;genErr='';draw();if(tab==='chat')bottom()}));
 $('#open-set').addEventListener('click',openSet);
 document.addEventListener('visibilitychange',()=>{
+  if(call){if(!document.hidden&&!lock)awake();return}
   if(!document.hidden&&drv){if(!lock)awake();return}
   if(document.hidden||!ready||busy||working||quiz)return;
   if(today()!==day){day=today();shown.clear();pick=false;chatErr='';genErr='';sumErr=''}
